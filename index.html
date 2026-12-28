@@ -1,0 +1,228 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Snake Puzzle</title>
+<meta name="claude:search" content="Snake Puzzle is a tap-away arrow puzzle game with cute pastel dotted snakes packed into animal shapes. Tap a snake with a clear path so it slithers off the board. It has 1000 generated levels, hearts, hints, sound effects and confetti.">
+<style>
+:root{--bg:#fdf0f6;--board:#fff;--ink:#3b2a5c;--dot:#e8ddf2;--pink:#ff6fa5;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0);padding-bottom:env(safe-area-inset-bottom,0)}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#231a38;--board:#312650;--ink:#f7eefe;--dot:#4a3d6e;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#231a38;--board:#312650;--ink:#f7eefe;--dot:#4a3d6e;color-scheme:dark}
+*{box-sizing:border-box}html,body{height:100%;margin:0;overflow:hidden}
+body{background:var(--bg);color:var(--ink);font-family:"Fredoka",ui-rounded,system-ui,sans-serif;text-align:center}
+#game{height:100%;display:flex;flex-direction:column;padding:10px;opacity:0;transform:scale(.94);transition:.5s;pointer-events:none}
+#game.on{opacity:1;transform:none;pointer-events:auto}
+header,footer{display:flex;justify-content:space-between;align-items:center;gap:10px}
+footer{justify-content:center}
+#stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;margin:8px 0}
+#c{background:var(--board);border-radius:20px;box-shadow:0 8px 0 var(--dot);touch-action:manipulation}
+#msg{margin:0 0 8px;min-height:1.3em}
+button{font-weight:700;font-size:1.05rem;font-family:inherit;border:0;border-radius:99px;padding:13px 22px;background:var(--pink);color:#2d0a1c;box-shadow:0 5px 0 #c2477a;cursor:pointer}
+button:active{transform:translateY(4px);box-shadow:0 1px 0 #c2477a}
+.screen{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;z-index:3;transition:opacity .45s}
+.off{opacity:0;pointer-events:none;visibility:hidden;transition:opacity .45s,visibility .45s}
+#start{background:var(--bg)}
+h1{font-size:clamp(2.6rem,14vw,4.5rem);margin:0;line-height:1;text-shadow:0 5px 0 var(--pink)}
+#play{font-size:3rem;width:130px;height:130px;padding:0;animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{50%{scale:1.13}}
+#pop{background:#1a102dbb}
+.card{background:var(--board);border-radius:28px;padding:24px;display:flex;flex-direction:column;gap:16px;width:min(320px,100%)}
+.card h2{margin:0}
+#fx{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:4}
+@media (prefers-reduced-motion:reduce){#play{animation:none}}
+#red{position:fixed;inset:0;background:#ff1f3d;opacity:0;pointer-events:none;z-index:2}
+</style></head><body>
+<div id="start" class="screen"><h1>Snake Puzzle</h1><button id="play" aria-label="Play">▶️</button><p id="saved"></p></div>
+<main id="game">
+<header><b id="lv"></b><span id="hearts"></span></header>
+<div id="stage"><canvas id="c" aria-label="Game board"></canvas></div>
+<p id="msg" role="status"></p>
+<footer><button id="hint">💡 Hint</button><button id="re">🔄 Restart</button></footer>
+</main>
+<div id="pop" class="screen off"><div class="card" role="dialog"><h2 id="pt"></h2><p id="pp"></p><button id="p1"></button><button id="p2"></button></div></div>
+<canvas id="fx"></canvas><div id="red"></div>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),x=cv.getContext('2d'),fx=$('fx'),f=fx.getContext('2d');
+const COL=['#ff7aa2','#6cc4a1','#8e7dff','#ffa94d','#4dabf7','#e599f7','#f06565','#94c94a','#e0b000','#3bc9db'];
+const D=[[1,0],[0,1],[-1,0],[0,-1]],Q=devicePixelRatio||1;
+let level=1;try{level=Math.min(1000,Math.max(1,+localStorage.getItem('sap-level')||1))}catch(e){}
+let W,H,S=40,snakes=[],lives=3,free=true,hinted=null,shake=0,flash=null,flashT=0,bits=[],game=0,time=0,cells=[],shape='',BG='#fff';
+
+/* ---------- sound ---------- */
+let ac;
+function tone(a,b,d,type='sine',when=0,vol=.18){
+ if(!ac)return;const t=ac.currentTime+when,o=ac.createOscillator(),g=ac.createGain();
+ o.type=type;o.frequency.setValueAtTime(a,t);o.frequency.exponentialRampToValueAtTime(b,t+d);
+ g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+d);
+}
+const sfx={
+ click:()=>tone(600,900,.08,'triangle'),
+ pop:()=>tone(300,900,.09),
+ slide(){if(!ac)return;const n=ac.sampleRate*.45,b=ac.createBuffer(1,n,ac.sampleRate),a=b.getChannelData(0);
+  for(let i=0;i<n;i++)a[i]=(Math.random()*2-1)*Math.sin(Math.PI*i/n);
+  const s=ac.createBufferSource(),q=ac.createBiquadFilter(),t=ac.currentTime;s.buffer=b;q.type='bandpass';
+  q.frequency.setValueAtTime(700,t);q.frequency.exponentialRampToValueAtTime(3500,t+.45);s.connect(q).connect(ac.destination);s.start()},
+ block(){tone(180,70,.25,'sawtooth');tone(140,60,.25,'square',.08,.1)},
+ win(){[523,659,784,1047].forEach((n,i)=>tone(n,n,.3,'triangle',i*.12))}
+};
+function say(t){try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='en-US';speechSynthesis.speak(u)}catch(e){}}
+
+/* ---------- animal shape masks (100x100 space) ---------- */
+const E=(cx,cy,rx,ry)=>(u,v)=>((u-cx)/rx)**2+((v-cy)/ry)**2<=1;
+const P=(...a)=>(u,v)=>{let c=false;for(let i=0,j=a.length-2;i<a.length;j=i,i+=2)if((a[i+1]>v)!=(a[j+1]>v)&&u<(a[j]-a[i])*(v-a[i+1])/(a[j+1]-a[i+1])+a[i])c=!c;return c};
+const SHAPES=[
+['Heart',(u,v)=>{const X=(u-50)/42,Y=(46-v)/40;return(X*X+Y*Y-1)**3-X*X*Y**3<=0}],
+['Cat',E(50,60,44,37),P(8,55,10,0,46,28),P(92,55,90,0,54,28)],
+['Butterfly',E(27,30,27,27),E(73,30,27,27),E(29,73,23,23),E(71,73,23,23),P(42,15,58,15,58,90,42,90)],
+['Fish',E(40,50,40,30),P(68,50,100,14,100,86)],
+['Duck',E(52,72,40,26),E(34,30,23,23),P(0,32,18,22,18,44),P(24,40,52,40,62,66,28,66),P(80,66,100,36,94,80)],
+['Elephant',E(60,44,38,30),E(28,38,23,26),P(4,35,20,38,18,90,4,90),P(32,55,48,55,48,96,32,96),P(74,55,92,55,92,96,74,96)],
+['Turtle',E(44,50,34,30),E(85,50,15,14),E(18,20,14,13),E(70,20,14,13),E(18,80,14,13),E(70,80,14,13)],
+['Bird',E(48,58,31,25),E(73,35,19,19),P(86,26,100,37,86,46),P(0,30,32,48,28,72),P(28,48,38,4,66,46)],
+['Star',P(50,0,64,33,100,37,72,62,81,98,50,79,19,98,28,62,0,37,36,33)],
+['Crown',P(4,90,2,12,30,46,50,4,70,46,98,12,96,90)]];
+
+/* ---------- reverse solver: carve snakes out of the shape in a valid removal order.
+   Each head's exit ray has no uncarved cells, so clearing them in carve order always works. ---------- */
+function make(n){
+ let a=n*2654435761>>>0;
+ const rnd=k=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t^=t+Math.imul(t^t>>>7,61|t);return Math.floor(((t^t>>>14)>>>0)/4294967296*k)};
+ const [name,...parts]=SHAPES[(n-1)%SHAPES.length],N=Math.min(19,10+Math.floor((n-1)/45));
+ let cells=[];
+ for(let i=0;i<N;i++)for(let j=0;j<N;j++)if(parts.some(f=>f((i+.5)/N*100,(j+.5)/N*100)))cells.push([i,j]);
+ const mx=Math.min(...cells.map(c=>c[0])),my=Math.min(...cells.map(c=>c[1]));
+ cells=cells.map(([i,j])=>[i-mx,j-my]);
+ const w=Math.max(...cells.map(c=>c[0]))+1,h=Math.max(...cells.map(c=>c[1]))+1;
+ const R=new Set(cells.map(String)),has=(i,j)=>R.has(i+','+j),out=[];
+ const maxLen=Math.min(10,5+Math.floor(n/80));
+ const add=(body,d)=>out.push({body,d,col:COL[out.length%COL.length],t:-1,off:0,v:0,ph:rnd(63)/10});
+ while(R.size){
+  const heads=[],lone=[];
+  for(const k of R){
+   const [i,j]=k.split(',').map(Number);
+   D.forEach(([dx,dy],d)=>{
+    for(let p=i+dx,q=j+dy;p>=0&&q>=0&&p<w&&q<h;p+=dx,q+=dy)if(has(p,q))return;
+    (has(i-dx,j-dy)?heads:lone).push([i,j,d]);
+   });
+  }
+  if(heads.length){
+   const [i,j,d]=heads[rnd(heads.length)],[dx,dy]=D[d],body=[[i,j],[i-dx,j-dy]];
+   body.forEach(c=>R.delete(String(c)));
+   const len=2+rnd(maxLen-1);
+   while(body.length<len){
+    const [p,q]=body[body.length-1];
+    const free=(u,v)=>D.filter(([s,t])=>has(u+s,v+t)).length;
+    const o=D.map(([s,t])=>[p+s,q+t]).filter(c=>has(...c));
+    if(!o.length)break;
+    const c=rnd(100)<65?o.sort((u,v)=>free(...u)-free(...v))[0]:o[rnd(o.length)];
+    body.push(c);R.delete(String(c));
+   }
+   add(body,d);
+  }else{
+   const [i,j,d]=lone[rnd(lone.length)];R.delete(i+','+j);
+   const s=out.find(s=>{const t=s.body[s.body.length-1];return Number.isInteger(t[0]+t[1])&&Math.abs(t[0]-i)+Math.abs(t[1]-j)==1});
+   if(s)s.body.push([i,j]);else add([[i,j],[i-D[d][0]*.4,j-D[d][1]*.4]],d);
+  }
+ }
+ return{name,w,h,cells,snakes:out};
+}
+
+/* ---------- game ---------- */
+function fit(){
+ const r=$('stage').getBoundingClientRect();S=Math.floor(Math.min((r.width-4)/W,(r.height-12)/H,70));
+ cv.width=W*S*Q;cv.height=H*S*Q;cv.style.width=W*S+'px';cv.style.height=H*S+'px';
+ fx.width=innerWidth*Q;fx.height=innerHeight*Q;
+}
+function hud(){$('lv').textContent='Level '+level+' / 1000 ('+shape+')';$('hearts').textContent='❤️'.repeat(lives)+'🤍'.repeat(3-lives);$('hint').textContent=free?'💡 Hint':'💡 Hint (ad)'}
+function start(){
+ game++;const L=make(level);({snakes,cells}=L);W=L.w;H=L.h;shape=L.name;lives=3;free=true;hinted=flash=null;shake=flashT=0;bits=[];
+ $('msg').textContent='Tap a snake whose path is clear.';hud();fit();
+}
+function blocker(s){
+ const [dx,dy]=D[s.d];let[i,j]=s.body[0];
+ for(i+=dx,j+=dy;i>=0&&j>=0&&i<W&&j<H;i+=dx,j+=dy){
+  const o=snakes.find(o=>o.t<0&&o.body.some(p=>Math.round(p[0])==i&&Math.round(p[1])==j));if(o)return o}
+}
+cv.onpointerdown=e=>{
+ if(!lives)return;
+ const r=cv.getBoundingClientRect(),i=Math.floor((e.clientX-r.left)/r.width*W),j=Math.floor((e.clientY-r.top)/r.height*H);
+ const s=snakes.find(s=>s.t<0&&s.body.some(p=>Math.round(p[0])==i&&Math.round(p[1])==j));if(!s)return;
+ const b=blocker(s);
+ if(!b){s.t=0;if(hinted===s)hinted=null;sfx.pop();sfx.slide();return}
+ lives--;hud();sfx.block();shake=.35;$('red').animate([{opacity:.45},{opacity:0}],400);flash=b;flashT=.7;$('msg').textContent='The path is blocked!';
+ if(!lives){say('Game over. Try again!');popup('Out of hearts 💔','Watch an ad to keep playing this level.',
+  '📺 Watch ad: 3 hearts',()=>showAd(()=>{lives=3;hud()}),'🔄 Restart',start)}
+};
+function popup(title,text,t1,a1,t2,a2){
+ $('pt').textContent=title;$('pp').textContent=text;
+ [[$('p1'),t1,a1],[$('p2'),t2,a2]].forEach(([b,t,a])=>{b.hidden=!t;b.textContent=t||'';b.onclick=()=>{sfx.click();$('pop').classList.add('off');a()}});
+ $('pop').classList.remove('off');
+}
+// Demo ad. Replace the timer with your ad network's ad call and run done() when it finishes.
+function showAd(done){
+ popup('Advertisement','Your ad plays here (demo, 3 seconds).');
+ setTimeout(()=>{$('pop').classList.add('off');done()},3000);
+}
+function win(){
+ const g=game,cur=level;sfx.win();say('Well done!');
+ for(let i=0;i<160;i++)bits.push({x:innerWidth/2,y:innerHeight*.45,vx:Math.random()*700-350,vy:-Math.random()*650-100,a:Math.random()*6,c:COL[i%COL.length]});
+ if(cur<1000){level++;try{localStorage.setItem('sap-level',level)}catch(e){}}
+ setTimeout(()=>{if(g!==game)return;
+  popup(cur<1000?'Level complete! 🎉':'You finished all 1000! 🏆','Level '+cur+' cleared.',cur<1000?'Next Level':'Play again',
+   ()=>cur%3==0?showAd(start):start())},1100);
+}
+function draw(s){
+ const b=s.body,n=b.length-1,[dx,dy]=D[s.d],t=b[n],u=b[n-1];
+ const p=[[2*t[0]-u[0],2*t[1]-u[1]],...b.slice().reverse()];
+ for(let i=1;i<=40;i++)p.push([b[0][0]+dx*i,b[0][1]+dy*i]);
+ const at=v=>{const i=Math.max(0,Math.min(Math.floor(v),p.length-2)),k=v-i;return[0,1].map(m=>(p[i][m]+(p[i+1][m]-p[i][m])*k+.5)*S)};
+ const a=s.off+1,amp=(s.t<0?.07:.16)*S,pts=[],m=n*4;
+ for(let k=0;k<=m;k++){ // sine-wave body, still at the head
+  const v=a+k/4,q=at(v),l=at(v-.1),r=at(v+.1),gx=r[0]-l[0],gy=r[1]-l[1],g=Math.hypot(gx,gy)||1;
+  const o=Math.sin(k*.8-time*(s.t<0?4:18)+s.ph)*amp*Math.min(1,(m-k)/4);
+  pts.push([q[0]-gy/g*o,q[1]+gx/g*o]);
+ }
+ const line=(w,c,dash)=>{x.beginPath();pts.forEach((q,i)=>i?x.lineTo(...q):x.moveTo(...q));x.lineWidth=w;x.strokeStyle=c;x.lineCap=x.lineJoin='round';x.setLineDash(dash||[]);x.stroke()};
+ if(s===hinted)line(S*(.95+.08*Math.sin(time*8)),'#ffd43b');
+ if(s===flash&&flashT>0)line(S*.95,'#ff1f3d');
+ line(S*.72,BG);line(S*.54,s.col);line(S*.15,'#ffffffaa',[1,S*.34]);x.setLineDash([]);
+ const [hx,hy]=pts[m];x.save();x.translate(hx,hy);x.rotate(s.d*Math.PI/2);x.scale(S/40,S/40);
+ if(Math.sin(time*3+s.ph*5)>.85){x.strokeStyle='#e8334f';x.lineWidth=2.5;x.beginPath();x.moveTo(13,0);x.lineTo(19,0);x.lineTo(23,-4);x.moveTo(19,0);x.lineTo(23,4);x.stroke()}
+ x.fillStyle=s.col;x.beginPath();x.moveTo(18,0);x.quadraticCurveTo(10,-15,-6,-13);x.quadraticCurveTo(-15,0,-6,13);x.quadraticCurveTo(10,15,18,0);x.fill();
+ for(const y of[-6,6]){x.fillStyle='#fff';x.beginPath();x.arc(2,y,5,0,7);x.fill();x.fillStyle='#2b1b40';x.beginPath();x.arc(3.5,y,2.6,0,7);x.fill()}
+ x.restore();
+}
+let prev=performance.now();
+function loop(now){
+ const dt=Math.max(0,Math.min((now-prev)/1000,.05));prev=now;time+=dt; // Delta Time
+ let gone=false;
+ for(const s of snakes)if(s.t>=0){
+  s.t+=dt;
+  if(s.t<.16)s.off=-.35*Math.sin(s.t/.16*Math.PI/2); // anticipation pullback
+  else{s.v+=70*dt;s.off+=s.v*dt}
+  if(s.off>s.body.length+Math.max(W,H))gone=s.dead=true;
+ }
+ if(gone){snakes=snakes.filter(s=>!s.dead);if(!snakes.length)win()}
+ shake=Math.max(0,shake-dt);flashT-=dt;
+ cv.style.transform=shake?`translate(${Math.sin(time*80)*shake*28}px,${Math.cos(time*65)*shake*12}px)`:'';
+ x.setTransform(Q,0,0,Q,0,0);x.clearRect(0,0,W*S,H*S);
+ const css=getComputedStyle(document.body);BG=css.getPropertyValue('--board');x.fillStyle=css.getPropertyValue('--dot');
+ for(const [i,j] of cells){x.beginPath();x.arc((i+.5)*S,(j+.5)*S,S*.4,0,7);x.fill()}
+ snakes.forEach(draw);
+ f.setTransform(Q,0,0,Q,0,0);f.clearRect(0,0,innerWidth,innerHeight);
+ for(const b of bits){b.vy+=800*dt;b.x+=b.vx*dt;b.y+=b.vy*dt;b.a+=8*dt;f.save();f.translate(b.x,b.y);f.rotate(b.a);f.fillStyle=b.c;f.fillRect(-5,-3,10,6);f.restore()}
+ bits=bits.filter(b=>b.y<innerHeight+20);
+ requestAnimationFrame(loop);
+}
+$('play').onclick=()=>{
+ try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume()}catch(e){}
+ sfx.click();start();$('start').classList.add('off');$('game').classList.add('on');
+};
+$('hint').onclick=()=>{
+ if(!lives)return;sfx.click();
+ const g=game,go=()=>{if(g!==game)return;hinted=snakes.find(s=>s.t<0&&!blocker(s));$('msg').textContent='Tap the glowing snake.'};
+ if(free){free=false;hud();go()}else showAd(go);
+};
+$('re').onclick=()=>{sfx.click();start()};
+addEventListener('resize',()=>{if(W)fit()});
+$('saved').textContent='Level '+level+' / 1000';
+requestAnimationFrame(e=>{prev=e;W=W||5;H=H||6;loop(e)});
+</script></body></html>
